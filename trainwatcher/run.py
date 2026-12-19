@@ -334,15 +334,16 @@ def health(db, now, local, failing, checked, worker_ok, event, overdue=False):
 
     # The Worker starts a run whenever a watch is due, so the hourly fallback run finding one long overdue means it
     # didn't. Only a run the Worker started proves it works again (fallback runs alone would flap the notice).
+    # Without active watches nothing depends on the runs, so the Owner isn't told.
+    active = store.watches(db)
     flagged = get("worker_dead", "") == "1"
-    if not flagged and (not worker_ok or (event == "schedule" and overdue)):
+    if not flagged and active and (not worker_ok or (event == "schedule" and overdue)):
         notices.append(i18n.t(lang, "worker_dead"))
         put("worker_dead", "1")
     elif flagged and worker_ok and event == "workflow_dispatch":
         notices.append(i18n.t(lang, "recovered"))
         put("worker_dead", "")
 
-    active = store.watches(db)
     load = schedule.load(active, local.date())
     if load > schedule.WARN_LOAD and get("load_warned", "") != "1":  # once per crossing; re-armed below 60 %
         notices.append(i18n.t(lang, "load_owner", p=round(load * 100), n=len(active)))

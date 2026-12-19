@@ -38,9 +38,10 @@ export default {
     const due = await snap(env, "next_due"); // earliest next check of any watch (ms), published by the job; null = none
     const { results } = await env.DB.prepare("SELECT k, v FROM meta WHERE k IN ('last_run_ok', 'pending_since')").all();
     const m = Object.fromEntries(results.map((r) => [r.k, r.v]));
+    const busy = due !== null || pending > 0; // no active watch and no command waiting: problems need no notice
     const d = decide(m, pending, due, minute, now);
-    if (d) await dispatch(env, d);
-    await notifyOnChange(env, "job_dead", jobDead(m, now));
+    if (d) await dispatch(env, d, busy);
+    if (busy) await notifyOnChange(env, "job_dead", jobDead(m, now));
   },
 };
 
@@ -396,18 +397,20 @@ async function notifyOnChange(env, key, bad) {
 }
 
 // ---------- GitHub dispatch ----------
-async function dispatch(env, reason) {
+async function dispatch(env, reason, busy = true) {
   const base = `https://api.github.com/repos/${env.GH_REPO}/actions/workflows/${env.GH_WORKFLOW}`;
   const headers = { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: "application/vnd.github+json", "User-Agent": "trainwatcher-worker", "X-GitHub-Api-Version": "2022-11-28" };
+  // a run is already coming and drains the queue; one older than 30 minutes is stuck at GitHub and never comes
+  const recent = encodeURIComponent(">=" + new Date(Date.now() - 30 * MIN).toISOString().slice(0, 19) + "Z");
   for (const status of ["queued", "in_progress"]) {
-    const r = await fetch(`${base}/runs?status=${status}&per_page=1`, { headers });
-    if (r.ok && (await r.json()).total_count > 0) return false; // a run is already coming; it drains the queue
+    const r = await fetch(`${base}/runs?status=${status}&created=${recent}&per_page=1`, { headers });
+    if (r.ok && (await r.json()).total_count > 0) return false;
   }
   const r = await fetch(`${base}/dispatches`, { method: "POST", headers, body: JSON.stringify({ ref: "main", inputs: { reason } }) });
   if (r.ok) await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('pending_since', ?1) ON CONFLICT(k) DO NOTHING").bind(String(Date.now())).run();
   else console.log("dispatch failed", r.status);
   // 401/403/404: the token expired or lost access to the repo; other errors are GitHub hiccups, retried next minute
-  if (r.ok || [401, 403, 404].includes(r.status)) await notifyOnChange(env, "dispatch_fail", !r.ok);
+  if (busy && (r.ok || [401, 403, 404].includes(r.status))) await notifyOnChange(env, "dispatch_fail", !r.ok);
   return r.ok;
 }
 

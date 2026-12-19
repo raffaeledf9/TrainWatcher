@@ -95,7 +95,8 @@ class Notices(unittest.TestCase):
 
     def test_dead_worker_once_then_recovered(self):
         h = lambda event, ok=True, overdue=False: run.health(self.db, NOW, NOW, set(), {}, ok, event, overdue)
-        h("schedule")                     # idle bot: hourly fallback runs, nothing due, all fine
+        self.add(7)
+        h("schedule")                     # hourly fallback runs, nothing due, all fine
         h("schedule", ok=False)           # Worker unreachable
         h("schedule", ok=False)
         h("workflow_dispatch")            # the Worker started a run again
@@ -104,6 +105,13 @@ class Notices(unittest.TestCase):
         h("workflow_dispatch")
         self.assertEqual(["down" if t.startswith("⚠️") else "back" for t in self.texts()], ["down", "back", "down", "back"])
         self.assertIn("Cloudflare", self.sent[0][0])
+
+    def test_no_active_watches_no_dead_worker_notice(self):  # nothing depends on the runs, so nothing to fix
+        run.health(self.db, NOW, NOW, set(), {}, False, "schedule")
+        self.assertEqual(self.sent, [])
+        self.add(7)
+        run.health(self.db, NOW, NOW, set(), {}, False, "schedule")
+        self.assertIn("Cloudflare", self.texts()[0])
 
     def test_next_due(self):
         self.assertIsNone(run.next_due(self.db))  # no watches: the Worker starts no runs
